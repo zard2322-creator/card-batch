@@ -482,7 +482,20 @@ def caption(d, m, cands):
                         "👇 다음에 볼 단지를 댓글로 골라 주세요",
                         " / ".join(f"{i}.{c}" for i, c in enumerate(cands[:3], 1)), "",
                         "※ 국토교통부 실거래가(계약일 기준, 해제 거래 제외) · 참고용 정보",
-                        "", "#광교 #광교아파트 #수원아파트 #실거래가 #부동산공부 #내집마련"])
+                        "", region_tags(d)])
+
+
+def region_tags(d):
+    """주소에서 지역 해시태그를 만든다 (예: 서울특별시 송파구 가락동 → #송파 #송파아파트 #가락동)"""
+    parts = (d.get("addr") or "").split()
+    tags = []
+    for w in parts[1:3]:
+        if w.endswith(("구", "시", "군")) and len(w) > 2:
+            tags += [f"#{w[:-1]}", f"#{w[:-1]}아파트"]
+            break
+    if parts and parts[-1].endswith(("동", "읍", "면", "가")):
+        tags.append(f"#{parts[-1]}")
+    return " ".join(tags + ["#실거래가", "#부동산공부", "#내집마련"])
 
 
 def card_then(d, path):

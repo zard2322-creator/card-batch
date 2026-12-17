@@ -436,7 +436,7 @@ def turnover(d):
     names = {af.norm(k): k for k in d["dong12"]}
 
     def match(kname):
-        """K-apt 단지명('광교자연앤힐스테이트')과 실거래 단지명('자연앤힐스테이트')을 느슨하게 맞춤"""
+        """K-apt 단지명('OO자연앤힐스테이트')과 실거래 단지명('자연앤힐스테이트')을 느슨하게 맞춤"""
         n = af.norm(kname)
         if n in names:
             return names[n]
