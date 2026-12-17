@@ -1,0 +1,4 @@
+apt_cache/
+apt_data/latest.json
+insta_apt_out/
+__pycache__/

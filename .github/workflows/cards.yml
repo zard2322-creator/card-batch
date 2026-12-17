@@ -1,0 +1,126 @@
+name: 카드 만들기
+
+# 공개 저장소라 실행 기록을 누구나 볼 수 있어서, 요청 내용은 base64로 묶어 받고
+# 첫 단계에서 풀면서 단지명·동·주소·지역 코드를 기록에서 가린다(***).
+# 카드·데이터·안내 메시지는 이 저장소가 아니라 비공개 저장소의 insta-apt 브랜치에만 보관한다.
+on:
+  workflow_dispatch:
+    inputs:
+      q:
+        description: "요청 (base64로 묶은 JSON: apt, lawd, dong, addr, area, structure)"
+        required: true
+      years:
+        description: "실거래 수집 기간(년, 비우면 7 · 최대 21)"
+        default: ""
+      square:
+        description: "yes면 1:1(1080×1080) 카드도 함께 만들어 sq/ 폴더에 보관"
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  TZ: Asia/Seoul
+  RESULT_DIR: insta_apt_out
+
+# 결과 브랜치를 덮어쓰므로 한 번에 하나씩
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  cards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - name: 요청 풀기 (기록에서 가리기)
+        env:
+          Q: ${{ inputs.q }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os
+          d = json.loads(base64.b64decode(os.environ["Q"]).decode("utf-8"))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for k in ("apt", "lawd", "dong", "addr", "area", "structure"):
+                  v = " ".join(str(d.get(k) or "").split())
+                  if k not in ("area",):
+                      for part in {v, *v.split()}:
+                          if len(part) >= 2:
+                              print(f"::add-mask::{part}")
+                  env.write(f"IN_{k.upper()}={v}\n")
+          PY
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/cache@v4
+        with:
+          path: apt_cache
+          key: apt-${{ github.run_id }}
+          restore-keys: apt-
+      - uses: ./.github/actions/fonts
+      - name: 패키지 설치
+        run: |
+          pip install -r requirements.txt
+      - name: 단지 찾기 (지역 코드·동·면적대)
+        id: find
+        timeout-minutes: 20
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          YEARS: ${{ inputs.years || '7' }}
+        run: python -u apt_find.py --apt "$IN_APT" --lawd "$IN_LAWD" --dong "$IN_DONG" --addr "$IN_ADDR" --area "$IN_AREA"
+      - name: 실거래가 수집
+        if: steps.find.outputs.ok == '1'
+        timeout-minutes: 75
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          F_LAWD: ${{ steps.find.outputs.lawd }}
+          F_DONG: ${{ steps.find.outputs.dong }}
+          F_APT: ${{ steps.find.outputs.apt }}
+          F_ADDR: ${{ steps.find.outputs.addr }}
+          F_AREA: ${{ steps.find.outputs.area }}
+        run: >
+          python -u apt_fetch.py --lawd "$F_LAWD" --dong "$F_DONG" --apt "$F_APT" --addr "$F_ADDR"
+          --area "$F_AREA" --years "${{ inputs.years || '7' }}" --out apt_data/latest.json
+      - name: 실거래 캐시 저장 (실패해도 다음 실행에 재사용)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: apt_cache
+          key: apt-${{ github.run_id }}-f
+      - name: 부가 정보 수집 (수도권 비교·학교·상가·회전율)
+        if: steps.find.outputs.ok == '1'
+        timeout-minutes: 30
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
+          SCHOOLINFO_KEY: ${{ secrets.SCHOOLINFO_KEY }}
+        run: python -u apt_extra.py apt_data/latest.json --structure "$IN_STRUCTURE"
+      - name: 카드 만들기
+        if: steps.find.outputs.ok == '1'
+        env:
+          APT_HANDLE: ${{ secrets.APT_HANDLE }}
+          APT_BRAND_WORD: ${{ secrets.APT_BRAND_WORD }}
+        run: python -u insta_apt.py apt_data/latest.json --out insta_apt_out
+      - name: 1:1 카드 (선택)
+        if: steps.find.outputs.ok == '1' && inputs.square == 'yes'
+        env:
+          APT_CARD_PX_H: "1080"
+          APT_FS: "0.9"
+          APT_HANDLE: ${{ secrets.APT_HANDLE }}
+          APT_BRAND_WORD: ${{ secrets.APT_BRAND_WORD }}
+        run: python -u insta_apt.py apt_data/latest.json --out insta_apt_out/sq
+      - name: 결과를 비공개 저장소(insta-apt 브랜치)에 보관
+        if: always()
+        env:
+          TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          OK: ${{ steps.find.outputs.ok }}
+        run: |
+          mkdir -p insta_apt_out
+          cp apt_data/latest.json insta_apt_out/ 2>/dev/null || true
+          printf 'run=%s\nok=%s\nfinished=%s\n' "${{ github.run_id }}" "${OK:-0}" "$(date '+%F %T')" > insta_apt_out/run.txt
+          cd insta_apt_out
+          git init -q -b insta-apt && git add -A && \
+            git -c user.name=report-bot -c user.email=report-bot@users.noreply.github.com commit -qm "insta-apt" && \
+            git push -f -q "https://x-access-token:${TOKEN}@github.com/${{ github.repository_owner }}/stock-onepager" insta-apt
